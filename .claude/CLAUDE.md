@@ -46,7 +46,7 @@ tags: ["tag-a", "tag-b"]
 - Loader: `glob({ pattern: '**/*.md', base: './src/content/blog' })`
 - Slug = filename without `.md` extension (used as `post.id`)
 - URL: `/blog/<slug>`
-- Drafts: visible in `astro dev`, filtered out in production builds (`src/lib/posts.ts`)
+- Drafts appear in `astro dev` and Vercel Preview builds. Production builds filter them out (`src/lib/posts.ts`).
 
 ## Blog Co-Writing Mode
 

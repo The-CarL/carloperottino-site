@@ -12,13 +12,11 @@ export function getPostSlug(post: BlogPost): string {
 }
 
 /**
- * Get all published posts, sorted newest-first.
- * Drafts are visible in dev but filtered in production.
+ * Get blog posts, sorted newest-first. Include drafts in dev and Vercel previews.
  */
 export async function getPublishedPosts(): Promise<BlogPost[]> {
-  const posts = await getCollection('blog', ({ data }) => {
-    return import.meta.env.PROD ? !data.draft : true;
-  });
+  const includeDrafts = import.meta.env.DEV || import.meta.env.VERCEL_ENV === 'preview';
+  const posts = await getCollection('blog', ({ data }) => includeDrafts || !data.draft);
   return posts.sort((a, b) => b.data.date.valueOf() - a.data.date.valueOf());
 }
 
