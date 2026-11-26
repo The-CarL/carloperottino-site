@@ -10,88 +10,164 @@ I'm a little late to the “What is an agent?” post. I still hear users and cu
 
 I want to start with a model call and build the smallest agent I can explain. I'll give it one job. A customer asks when a feature will ship, and I want a draft reply backed by a source. I wrote about this kind of question in [The End of the Information Exchange Worker](/blog/information-exchange-worker).
 
-## Start with a question and an answer
+## 1. Ask a question
 
-Many earlier machine learning applications were built around a particular task with a fixed output, like a label or a score. As language models scaled, the same model could take on different tasks described in text. A prompt could include examples or source material, and the model could use them to generate an answer. Question answering was an early use and a straightforward place to start. [GPT-3 paper](https://arxiv.org/abs/2005.14165)
+Start with one model call. The runner puts the question and a fictional roadmap excerpt into the user message. This is the same question I'll keep asking as the application changes. [GPT-3 paper](https://arxiv.org/abs/2005.14165)
 
-**First build.** Send one request containing a roadmap excerpt and the question “When does the export feature ship?” Show the answer and the date on the excerpt. Keep the question and the example documents fixed through the walkthrough so each version changes one part of the application.
+```js
+export async function answerOnce(respond, input) {
+  const output = await respond({ input, instructions: answerInstructions });
+  return readText(output);
+}
+```
 
-## Give the chat a history
+```bash
+node examples/what-is-an-agent/run.mjs qa
+```
 
-The follow-up is “Is that still current?” Keep an in-memory list with the first user message, including the roadmap excerpt, and the model's answer. Append the follow-up, send the list with the next request, then append the new answer. This gives the model enough context to resolve what “that” refers to. The evidence about the release date still comes from the original excerpt. [Introducing ChatGPT](https://openai.com/index/chatgpt/)
+Run the examples with Node.js 20 or newer. The default is a scripted fixture model, so the same records produce the same trace. To use a live model, set `OPENAI_API_KEY` and add `--live`. Set `OPENAI_MODEL` to select a model. [Source files](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
 
-The application holds the message list in this version. An API can also store conversation items or let the application continue from a response ID. In each case, the relevant earlier messages are part of what the model sees on the follow-up. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
+## 2. Keep the conversation
 
-This is the first place I have to decide what history to keep and what to include in the next request. In my view, compaction, durable session data, and restarting an interrupted session became more pressing once agents started running longer tasks. I'll come back to those after the loop.
+A follow-up like “Is that still current?” needs the earlier question and answer. Keep both messages in the transcript and pass them into the next call. In this version the transcript lives in memory. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
-## Let the model request a tool
+```js
+export async function chatTurn(respond, history, content) {
+  const input = [...history, userMessage(content)];
+  const reply = await answerOnce(respond, input);
+  return [...input, { role: 'assistant', content: reply }];
+}
+```
 
-Give the application a read-only lookup over two local documents, a roadmap entry and a release update. Expose it to the model with a name, a description, and JSON Schema for the arguments. When the model asks to use it, the application validates the arguments, dispatches the request to its registered handler, and feeds the result into the next model call.
+```bash
+node examples/what-is-an-agent/run.mjs chat
+```
 
-**Show the handoff using the Responses API.** Modern inference APIs like this one represent the request to run a tool and the result as separate structured items. [Function calling guide](https://developers.openai.com/api/docs/guides/function-calling)
+## 3. Give it one lookup per turn
 
-| Direction | What gets passed |
-| --- | --- |
-| Application to model | A tool definition for `lookup_release_source` with `feature` and `source` parameters. |
-| Model to application | A `function_call` item with the tool name, JSON arguments such as `{"feature":"exports","source":"roadmap"}`, and a `call_id`. |
-| Application back to model | A `function_call_output` item with the same `call_id`. Its `output` carries the source ID, date, and text from the lookup. |
+Give the model a read-only lookup with a JSON Schema for its arguments. The application validates the request, looks up a local record, and returns a `function_call_output` with the original `call_id`. [Function calling](https://developers.openai.com/api/docs/guides/function-calling)
 
-If the application replays the conversation itself, keep the tool request with its matching result in the message history.
+```js
+export const lookupTool = {
+  type: 'function',
+  name: 'lookup_release_source',
+  description: 'Read a release record for the export feature.',
+  strict: true,
+  parameters: {
+    type: 'object',
+    properties: {
+      feature: { type: 'string', enum: ['exports'] },
+      source: { type: 'string', enum: ['roadmap', 'release_update'] },
+    },
+    required: ['feature', 'source'],
+    additionalProperties: false,
+  },
+};
+```
 
-Some inference APIs also offer built-in tools. With provider-hosted web search, the application enables the tool, the provider runs the search, and the response can include the answer with citations. I control the lookup handler in the example above, which makes it easy to change what comes back and see how the application responds. [Web search guide](https://developers.openai.com/api/docs/guides/tools-web-search)
+This version forces one lookup, then sends the result into a final model call. `answerOnce` leaves tools out of that request.
 
-**Checkpoint.** The chatbot carries history across turns and the application allows one lookup per turn. It sends the result to a final model call with lookup disabled, shows the reply, and waits for the next user message. Give it the stale roadmap and show where it stops.
+```js
+export async function chatWithOneLookup(respond, history, content, sources) {
+  const input = [...history, userMessage(content)];
+  const output = await respond({
+    input,
+    instructions: answerInstructions,
+    ...toolOptions,
+    tool_choice: { type: 'function', name: lookupTool.name },
+  });
+  const call = readToolCall(output);
+  if (!call) throw new Error('The model did not return the requested lookup.');
 
-## Let it pursue a goal within one turn
+  const result = executeLookup(call, sources);
+  const transcript = [...input, ...output, result];
+  const reply = await answerOnce(respond, transcript);
+  return [...transcript, { role: 'assistant', content: reply }];
+}
+```
 
-Here's where I'd put the next shift. Ask the application to find a current source for the release date and draft a reply citing it. After each tool result, the model decides whether it has enough evidence to finish or wants another lookup within the same user turn. The application runs the requested lookup, adds the result to the context, and repeats within a step budget.
+```bash
+node examples/what-is-an-agent/run.mjs tool --scenario stale
+```
 
-This is what I mean by **self-reflection** here. The model checks the evidence it just got against what it needs to draft the answer and decides whether to look again. I want to show it by changing the evidence returned from the same first lookup and watching what the system does with it.
+Try the stale roadmap here. The tool returns the old record and the turn ends with an unconfirmed date. Some APIs also offer tools that run on the provider's side, such as web search. [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
-| Evidence in the run | What to show in the trace |
-| --- | --- |
-| A current entry confirms the date. | The model returns a sourced draft. |
-| The entry is stale. | The model asks for the release update. If it confirms a date, the draft cites that update. |
-| The available sources leave the date unresolved. | The run hands back what it checked and what still needs a human answer. If it reaches the step limit, the application stops it and reports the open question. |
+## 4. Keep working toward a goal
 
-**Working definition to test.** An LLM agent takes a delegated goal, chooses an action, and uses the result to decide what to do next. The application runs those actions and controls the limits of the loop. [ReAct](https://arxiv.org/abs/2210.03629)
+Give the model a goal for the turn. Find a confirmed release date and identify the source. The application replays each tool request and result, gives the model a chance to choose the next action, and caps the number of model calls.
 
-## From the loop to a modern agent
+```js
+export async function runAgent(respond, content, sources, maxSteps = 4) {
+  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
+    throw new Error('The step limit must be a positive integer.');
+  }
 
-Use the same example to introduce the harness, the code around the model that runs the tools, manages state, and enforces boundaries. For each addition, show the problem that warrants it and which part of the system owns the decision.
+  const input = [userMessage(content)];
+  const checked = [];
 
-| Pressure on the small example | What to explain in the modern system |
-| --- | --- |
-| A lookup can turn into an action that reaches someone else. | Tool permissions, where actions run, and when a person approves them. |
-| A longer task accumulates more material than fits in the model's context. | What to retain in active context and what to compact. [Compaction guide](https://developers.openai.com/api/docs/guides/compaction) |
-| The process stops before the run finishes. | Which session state to save, where to checkpoint progress, and how to resume without repeating completed actions. |
-| A task grows into several related questions. | When to track a plan in the same session and when to delegate work to a separate session or agent. |
-| A tool can fail halfway through the work. | Which failures the model can work around, which the program retries, and when the run hands back control. |
-| The draft can sound confident with thin evidence. | How to inspect the run, verify the sources behind the result, and test the cases that matter. |
+  for (let step = 0; step < maxSteps; step += 1) {
+    const output = await respond({
+      input,
+      instructions: agentInstructions,
+      ...toolOptions,
+      tool_choice: 'auto',
+      text: { format: decisionFormat },
+    });
+    const call = readToolCall(output);
+    if (!call) return finish(readText(output), checked);
 
-## My design choices alongside open-source agents
+    const result = executeLookup(call, sources);
+    checked.push(JSON.parse(result.output));
+    input.push(...output, result);
+  }
 
-*Author notes to add here. State the defaults you'd choose before comparing implementations. Use one concrete case where you would give the model more latitude and one where you would keep the decision in code or ask the user.*
+  return { status: 'needs_review', reason: 'step_limit', checked };
+}
+```
 
-### Three implementations to read
+The model returns a source ID or `null`. The application checks that the model actually retrieved a confirmed record before using its date in the reply. Without confirmed evidence, the result goes back for review.
 
-- **Pi.** Start with the TypeScript agent loop. Follow how extensions can change behavior and how the session can branch from an earlier point. [Agent loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) · [Coding agent README](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md)
-- **Codex CLI.** Trace the decision to run a command. Compare what the sandbox allows the command to access with when the approval policy asks the user to intervene. [Source repository](https://github.com/openai/codex) · [Approvals and security](https://learn.chatgpt.com/docs/agent-approvals-security)
-- **OpenHands Software Agent SDK.** Follow where tool execution happens in a local or remote workspace. Read the local conversation implementation for examples of event logging, cancellation, and stuck detection. [SDK architecture](https://docs.openhands.dev/sdk/arch/overview) · [Conversation implementation](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/conversation/impl/local_conversation.py)
+```js
+function finish(decision, checked) {
+  const { source_id: sourceId } = JSON.parse(decision);
+  const source = checked.find((record) => (
+    record.id === sourceId && record.status === 'confirmed'
+  ));
+  if (!source) {
+    const reason = sourceId ? 'unverified_source' : 'no_confirmed_date';
+    return { status: 'needs_review', reason, checked };
+  }
 
-### Questions to ask of each implementation
+  return {
+    status: 'draft',
+    reply: `The export feature is scheduled to ship on ${source.ship_date}. [${source.id}]`,
+    checked,
+  };
+}
+```
 
-- Where does the model choose the next action, and where does the harness enforce a decision?
-- Which tools are available by default? How does approval or isolation work when an action has consequences?
-- What does the agent carry forward across turns or sessions? What can I inspect after a run?
+```bash
+node examples/what-is-an-agent/run.mjs agent --scenario current
+node examples/what-is-an-agent/run.mjs agent --scenario stale
+node examples/what-is-an-agent/run.mjs agent --scenario unresolved
+node examples/what-is-an-agent/run.mjs agent --scenario stale --steps 1
+```
 
-Use the same small coding task for any runtime comparison. For example, ask each agent to fix a broken documentation link and run the repo's link check. Record the version, default settings, and observed steps so the comparison can distinguish what the code supports from what the run actually did.
+| Fixture | Records checked, in order | Result |
+| --- | --- | --- |
+| Current | Roadmap | Draft cites the roadmap. |
+| Stale | Roadmap, release update | Draft cites the release update. |
+| Unresolved | Roadmap, release update | Handoff with `no_confirmed_date`. |
+| Stale with one step | Roadmap | Handoff with `step_limit`. |
 
-## Ending to write
+I use **self-reflection** to mean checking the result against the goal and adjusting the next action. In the stale case, that means deciding to look at another source within the same user turn. [ReAct](https://arxiv.org/abs/2210.03629)
 
-Return to the stale roadmap. Which part of that task would I hand over today, and what would I need to see before handing over the next one?
+## Compare the primitive with open-source agents
 
-## References for the draft
+*Author notes to add here. Use the finished loop as the baseline for your design choices. Compare what each system lets the model decide, what the runtime enforces, and what happens when a run stops or resumes.*
 
-- Anthropic distinguishes workflows with predefined paths from agents where the model directs the process and tool use. [Building effective AI agents](https://www.anthropic.com/research/building-effective-agents)
-- OpenAI frames agents around carrying out work on a user's behalf, including when to stop or return control. [A practical guide to building agents](https://cdn.openai.com/business-guides-and-resources/a-practical-guide-to-building-agents.pdf#page=4)
+- **Pi.** Start with the TypeScript loop, then follow how extensions and branching sessions change the design. [Agent loop](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts) · [Coding agent README](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/README.md)
+- **Codex CLI.** Trace where the sandbox and the approval policy constrain what a model-requested command can do. [Source repository](https://github.com/openai/codex) · [Approvals and security](https://learn.chatgpt.com/docs/agent-approvals-security)
+- **OpenHands Software Agent SDK.** Trace where tools execute and what the runtime records for cancellation, recovery, and context management. [SDK architecture](https://docs.openhands.dev/sdk/arch/overview) · [Conversation implementation](https://github.com/OpenHands/software-agent-sdk/blob/main/openhands-sdk/openhands/sdk/conversation/impl/local_conversation.py)
+
+The in-memory transcript is also the starting point for the design questions that matter more to me as runs get longer. What stays in the model's context, what gets compacted, and what state needs to persist so an interrupted session can resume? [Compaction guide](https://developers.openai.com/api/docs/guides/compaction)
