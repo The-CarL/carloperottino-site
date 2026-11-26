@@ -10,29 +10,51 @@ I'm a little late to the “What is an agent?” post. I still hear users and cu
 
 I want to start with a model call and build the smallest agent I can explain. I'll give it one job. A customer asks when a feature will ship, and I want a draft reply backed by a source. I wrote about this kind of question in [The End of the Information Exchange Worker](/blog/information-exchange-worker).
 
-## Build the smallest agent
+## Start with a question and an answer
 
-**Setup for the walkthrough.** Use a small set of local documents with visible dates and source IDs. Start with a roadmap entry and a release update. Prepare three fixture states for the same customer question. One gives a clear date, one has a stale roadmap and a newer update, and one leaves the date unresolved. Each step should show the code that changed and the actions the reader would see on a run.
+Many earlier machine learning applications were built around a particular task with a fixed output, like a label or a score. As language models scaled, the same model could take on different tasks described in text. A prompt could include examples or source material, and the model could use them to generate an answer. Question answering was an early use and a straightforward place to start. [GPT-3 paper](https://arxiv.org/abs/2005.14165)
 
-### 1. Start with one model call
+**First build.** Send one request containing a roadmap excerpt and the question “When does the export feature ship?” Show the answer and the date on the excerpt. Keep the question and the example documents fixed through the walkthrough so each version changes one part of the application.
 
-Give the model the question and the roadmap text. Show the draft it returns and what happens when the text is stale. This sets up the handoff from me supplying the sources to the program retrieving them.
+## Give the chat a history
 
-### 2. Give it a way to look something up
+The follow-up is “Is that still current?” Keep an in-memory list with the first user message, including the roadmap excerpt, and the model's answer. Append the follow-up, send the list with the next request, then append the new answer. This gives the model enough context to resolve what “that” refers to. The evidence about the release date still comes from the original excerpt. [Introducing ChatGPT](https://openai.com/index/chatgpt/)
 
-Add one read-only lookup function over the fixtures. Show its inputs and results, including the source ID and date. Have the application call it in a fixed sequence and pass the retrieved text to the model. Use that workflow as the baseline for the next step.
+The application holds the message list in this version. An API can also store conversation items or let the application continue from a response ID. In each case, the relevant earlier messages are part of what the model sees on the follow-up. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
-### 3. Let the last result change the next action
+This is the first place I have to decide what history to keep and what to include in the next request. In my view, compaction, durable session data, and restarting an interrupted session became more pressing once agents started running longer tasks. I'll come back to those after the loop.
 
-Expose the same lookup as a tool the model can request. When a request comes in, the application validates it, runs the lookup, and adds the result to the conversation before calling the model again. The model can request another lookup or return a result. Show two short traces. With a current roadmap entry, it can draft an answer. With a stale one, the result gives it a reason to look for the release update.
+## Let the model request a tool
 
-**Working definition to test.** An LLM agent can take a delegated goal, choose an action, and use the result to decide what to do next. The application runs those actions within the limits it sets.
+Give the application a read-only lookup over two local documents, a roadmap entry and a release update. Expose it to the model with a name, a description, and JSON Schema for the arguments. When the model asks to use it, the application validates the arguments, dispatches the request to its registered handler, and feeds the result into the next model call.
 
-### 4. Decide when the program hands control back
+**Show the handoff using the Responses API.** Modern inference APIs like this one represent the request to run a tool and the result as separate structured items. [Function calling guide](https://developers.openai.com/api/docs/guides/function-calling)
 
-Run the unresolved case. Give the loop a step limit and show what the program returns when the evidence stays inconclusive, a lookup fails, or the limit is reached. A successful run returns a draft for review. An unresolved run returns what it checked and what still needs a human answer.
+| Direction | What gets passed |
+| --- | --- |
+| Application to model | A tool definition for `lookup_release_source` with `feature` and `source` parameters. |
+| Model to application | A `function_call` item with the tool name, JSON arguments such as `{"feature":"exports","source":"roadmap"}`, and a `call_id`. |
+| Application back to model | A `function_call_output` item with the same `call_id`. Its `output` carries the source ID, date, and text from the lookup. |
 
-*Author notes to add here. Which pieces belong in your own minimal definition? Where would you say this first becomes an agent?*
+If the application replays the conversation itself, keep the tool request with its matching result in the message history.
+
+Some inference APIs also offer built-in tools. With provider-hosted web search, the application enables the tool, the provider runs the search, and the response can include the answer with citations. I control the lookup handler in the example above, which makes it easy to change what comes back and see how the application responds. [Web search guide](https://developers.openai.com/api/docs/guides/tools-web-search)
+
+**Checkpoint.** The chatbot carries history across turns and the application allows one lookup per turn. It sends the result to a final model call with lookup disabled, shows the reply, and waits for the next user message. Give it the stale roadmap and show where it stops.
+
+## Let it pursue a goal within one turn
+
+Here's where I'd put the next shift. Ask the application to find a current source for the release date and draft a reply citing it. After each tool result, the model decides whether it has enough evidence to finish or wants another lookup within the same user turn. The application runs the requested lookup, adds the result to the context, and repeats within a step budget.
+
+This is what I mean by **self-reflection** here. The model checks the evidence it just got against what it needs to draft the answer and decides whether to look again. I want to show it by changing the evidence returned from the same first lookup and watching what the system does with it.
+
+| Evidence in the run | What to show in the trace |
+| --- | --- |
+| A current entry confirms the date. | The model returns a sourced draft. |
+| The entry is stale. | The model asks for the release update. If it confirms a date, the draft cites that update. |
+| The available sources leave the date unresolved. | The run hands back what it checked and what still needs a human answer. If it reaches the step limit, the application stops it and reports the open question. |
+
+**Working definition to test.** An LLM agent takes a delegated goal, chooses an action, and uses the result to decide what to do next. The application runs those actions and controls the limits of the loop. [ReAct](https://arxiv.org/abs/2210.03629)
 
 ## From the loop to a modern agent
 
@@ -41,7 +63,8 @@ Use the same example to introduce the harness, the code around the model that ru
 | Pressure on the small example | What to explain in the modern system |
 | --- | --- |
 | A lookup can turn into an action that reaches someone else. | Tool permissions, where actions run, and when a person approves them. |
-| A longer task accumulates more source material than fits comfortably in one turn. | What goes into the model's context, what lives outside it, and what a resumed session can recover. |
+| A longer task accumulates more material than fits in the model's context. | What to retain in active context and what to compact. [Compaction guide](https://developers.openai.com/api/docs/guides/compaction) |
+| The process stops before the run finishes. | Which session state to save, where to checkpoint progress, and how to resume without repeating completed actions. |
 | A task grows into several related questions. | When to track a plan in the same session and when to delegate work to a separate session or agent. |
 | A tool can fail halfway through the work. | Which failures the model can work around, which the program retries, and when the run hands back control. |
 | The draft can sound confident with thin evidence. | How to inspect the run, verify the sources behind the result, and test the cases that matter. |
@@ -72,4 +95,3 @@ Return to the stale roadmap. Which part of that task would I hand over today, an
 
 - Anthropic distinguishes workflows with predefined paths from agents where the model directs the process and tool use. [Building effective AI agents](https://www.anthropic.com/research/building-effective-agents)
 - OpenAI frames agents around carrying out work on a user's behalf, including when to stop or return control. [A practical guide to building agents](https://cdn.openai.com/business-guides-and-resources/a-practical-guide-to-building-agents.pdf#page=4)
-- ReAct is a concrete example of observations from tool calls informing the next action, including in information retrieval. [ReAct](https://arxiv.org/abs/2210.03629)
