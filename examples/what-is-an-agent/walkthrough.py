@@ -3,11 +3,12 @@ import os
 
 MODEL = os.getenv("OPENAI_MODEL", "gpt-6-luna")
 QUESTION = "Was free-threaded Python experimental in 3.13?"
-GOAL = (
+TASK = (
     "Draft a two-sentence compatibility note about free-threaded Python. "
-    "Explain what changed from 3.13 to 3.14 and whether the build is optional in 3.14. "
-    "Read and cite both official release notes by URL. Say if evidence is missing."
+    "Explain what changed from 3.13 to 3.14 and whether the build is optional in 3.14."
 )
+SOURCE_RULE = "Read and cite both official release notes by URL. Say if evidence is missing."
+GOAL = f"{TASK} {SOURCE_RULE}"
 
 # Short excerpts from the official release notes.
 RELEASE_NOTES = {
@@ -103,10 +104,13 @@ def run_agent(client, state, checkpoint=None):
     return state
 
 
-def resume_run(client, path, pause=False):
-    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else new_run()
+def resume_run(client, path, pause=False, task=None):
+    initial = new_run(task)
+    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else initial
     if state["model"] != MODEL:
         raise ValueError("Resume the run with the model recorded in the checkpoint.")
+    if task is not None and state["messages"][0] != initial["messages"][0]:
+        raise ValueError("This checkpoint already has a different task.")
 
     def checkpoint(current):
         temporary = path.with_suffix(path.suffix + ".tmp")
@@ -117,10 +121,11 @@ def resume_run(client, path, pause=False):
     return run_agent(client, state, checkpoint)
 
 
-def new_run():
+def new_run(task=None):
+    prompt = f"{task} {SOURCE_RULE}" if task is not None else GOAL
     return {
         "model": MODEL,
-        "messages": [{"role": "user", "content": GOAL}],
+        "messages": [{"role": "user", "content": prompt}],
         "steps_left": 6,
         "draft": None,
     }

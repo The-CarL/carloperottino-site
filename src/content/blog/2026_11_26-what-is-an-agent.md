@@ -14,6 +14,20 @@ The examples use GPT-6 Luna and the OpenAI Python SDK. Install the SDK and set `
 python3 -m pip install openai
 ```
 
+## Run the finished agent
+
+Give it the compatibility question and a path for the finished note.
+
+```bash
+python3 examples/what-is-an-agent/run.py agent \
+  --task "Write two sentences for my library's compatibility docs. How did free-threading change from Python 3.13 to 3.14, and is it the default in 3.14?" \
+  --output compatibility-note.md
+```
+
+The command prints each model-requested lookup, its result, and any feedback from the citation check. Once the agent has read and cited both notes, the program writes `compatibility-note.md`.
+
+The finished note should say that free-threading was experimental in Python 3.13 and became officially supported as an optional build in Python 3.14. [Python 3.13 notes](https://docs.python.org/3.13/whatsnew/3.13.html#free-threaded-cpython) · [Python 3.14 notes](https://docs.python.org/3.14/whatsnew/3.14.html#free-threaded-python-is-officially-supported)
+
 ## 1. Call the model
 
 Send a question and print the reply. This is the text-in, text-out interface developers had before chat APIs. [Original OpenAI API announcement](https://openai.com/index/openai-api/)
@@ -170,10 +184,13 @@ The same prompt now has room for both lookups within one user turn. Watch which 
 Save the run after each step. The file holds the accumulated messages and tool results, the remaining budget, and the draft if it passed the check. Starting the program again loads those values. Hosted state was also emerging in 2023, when the Assistants API introduced persistent threads. [Assistants API launch](https://openai.com/index/new-models-and-developer-products-announced-at-devday/)
 
 ```python
-def resume_run(client, path, pause=False):
-    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else new_run()
+def resume_run(client, path, pause=False, task=None):
+    initial = new_run(task)
+    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else initial
     if state["model"] != MODEL:
         raise ValueError("Resume the run with the model recorded in the checkpoint.")
+    if task is not None and state["messages"][0] != initial["messages"][0]:
+        raise ValueError("This checkpoint already has a different task.")
 
     def checkpoint(current):
         temporary = path.with_suffix(path.suffix + ".tmp")
@@ -187,7 +204,8 @@ def resume_run(client, path, pause=False):
 ```bash
 run_dir=$(mktemp -d)
 python3 examples/what-is-an-agent/run.py resume --state "$run_dir/run.json" --pause
-python3 examples/what-is-an-agent/run.py resume --state "$run_dir/run.json"
+python3 examples/what-is-an-agent/run.py resume --state "$run_dir/run.json" \
+  --output "$run_dir/compatibility-note.md"
 ```
 
-The first command that runs Python saves progress after one step. The second resumes from that file. With longer runs, compaction is the next question over this same state. Which earlier details need to go back into the model's context? [Compaction guide](https://developers.openai.com/api/docs/guides/compaction)
+The first Python command saves progress after one step. The second resumes the saved task and writes the note after the check passes. With longer runs, compaction is the next question over this same state. Which earlier details need to go back into the model's context? [Compaction guide](https://developers.openai.com/api/docs/guides/compaction)
