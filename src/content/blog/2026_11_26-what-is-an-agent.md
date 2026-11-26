@@ -12,145 +12,104 @@ I want to start with a model call and build the smallest agent I can explain. I'
 
 ## 1. Ask a question
 
-Start with one model call. The runner puts the question and a fictional roadmap excerpt into the user message. This is the same question I'll keep asking as the application changes. [GPT-3 paper](https://arxiv.org/abs/2005.14165)
+Start with one model call. The runner puts the question and a fictional roadmap excerpt into a user message. `respond` sends the messages to the model. [GPT-3 paper](https://arxiv.org/abs/2005.14165)
 
-```js
-export async function answerOnce(respond, input) {
-  const output = await respond({ input, instructions: answerInstructions });
-  return readText(output);
-}
+```python
+def ask(respond, messages):
+    output = respond(messages, instructions=ANSWER)
+    return response_text(output)
 ```
 
 ```bash
-node examples/what-is-an-agent/run.mjs qa
+python3 examples/what-is-an-agent/run.py qa
 ```
 
-Run the examples with Node.js 20 or newer. The default is a scripted fixture model, so the same records produce the same trace. To use a live model, set `OPENAI_API_KEY` and add `--live`. Set `OPENAI_MODEL` to select a model. [Source files](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
+The runner uses Python's standard library, a scripted model, and fictional release records. To use a live model with the same records, set `OPENAI_API_KEY` and add `--live`. [Runnable Python source](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
 
 ## 2. Keep the conversation
 
-A follow-up like “Is that still current?” needs the earlier question and answer. Keep both messages in the transcript and pass them into the next call. In this version the transcript lives in memory. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
+“Is that still current?” needs the earlier question and answer. Pass the whole conversation into the same `ask` function, then save the new reply. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
-```js
-export async function chatTurn(respond, history, content) {
-  const input = [...history, userMessage(content)];
-  const reply = await answerOnce(respond, input);
-  return [...input, { role: 'assistant', content: reply }];
-}
+```python
+def chat_turn(respond, history, question):
+    messages = history + [{"role": "user", "content": question}]
+    reply = ask(respond, messages)
+    return messages + [{"role": "assistant", "content": reply}]
 ```
 
 ```bash
-node examples/what-is-an-agent/run.mjs chat
+python3 examples/what-is-an-agent/run.py chat
 ```
 
 ## 3. Give it one lookup per turn
 
-Give the model a read-only lookup with a JSON Schema for its arguments. The application validates the request, looks up a local record, and returns a `function_call_output` with the original `call_id`. [Function calling](https://developers.openai.com/api/docs/guides/function-calling)
+Add a read-only tool that takes one argument, the source to read. The model requests a lookup, and `lookup_result` runs it and returns the result with the original `call_id`. The final call goes through `ask`, which has zero tools available. [Function calling](https://developers.openai.com/api/docs/guides/function-calling)
 
-```js
-export const lookupTool = {
-  type: 'function',
-  name: 'lookup_release_source',
-  description: 'Read a release record for the export feature.',
-  strict: true,
-  parameters: {
-    type: 'object',
-    properties: {
-      feature: { type: 'string', enum: ['exports'] },
-      source: { type: 'string', enum: ['roadmap', 'release_update'] },
-    },
-    required: ['feature', 'source'],
-    additionalProperties: false,
-  },
-};
-```
+```python
+def one_lookup(respond, history, question, records):
+    messages = history + [{"role": "user", "content": question}]
+    choice = {"type": "function", "name": LOOKUP["name"]}
+    output = respond(messages, tools=[LOOKUP], tool_choice=choice, parallel_tool_calls=False)
+    call = tool_call(output)
+    if call is None:
+        raise RuntimeError("The model did not request the lookup.")
 
-This version forces one lookup, then sends the result into a final model call. `answerOnce` leaves tools out of that request.
-
-```js
-export async function chatWithOneLookup(respond, history, content, sources) {
-  const input = [...history, userMessage(content)];
-  const output = await respond({
-    input,
-    instructions: answerInstructions,
-    ...toolOptions,
-    tool_choice: { type: 'function', name: lookupTool.name },
-  });
-  const call = readToolCall(output);
-  if (!call) throw new Error('The model did not return the requested lookup.');
-
-  const result = executeLookup(call, sources);
-  const transcript = [...input, ...output, result];
-  const reply = await answerOnce(respond, transcript);
-  return [...transcript, { role: 'assistant', content: reply }];
-}
+    messages.extend(output)
+    messages.append(lookup_result(call, records))
+    reply = ask(respond, messages)
+    return messages + [{"role": "assistant", "content": reply}]
 ```
 
 ```bash
-node examples/what-is-an-agent/run.mjs tool --scenario stale
+python3 examples/what-is-an-agent/run.py tool --scenario stale
 ```
 
-Try the stale roadmap here. The tool returns the old record and the turn ends with an unconfirmed date. Some APIs also offer tools that run on the provider's side, such as web search. [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+The roadmap comes back stale, and the reply says the date is unconfirmed. Some APIs also offer tools that run on the provider's side, such as web search. [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 ## 4. Keep working toward a goal
 
-Give the model a goal for the turn. Find a confirmed release date and identify the source. The application replays each tool request and result, gives the model a chance to choose the next action, and caps the number of model calls.
+Keep the lookup available after each result. The model can request another lookup or finish. The application saves what came back and stops after a fixed number of model calls.
 
-```js
-export async function runAgent(respond, content, sources, maxSteps = 4) {
-  if (!Number.isSafeInteger(maxSteps) || maxSteps < 1) {
-    throw new Error('The step limit must be a positive integer.');
-  }
+```python
+def run_agent(respond, question, records, steps=4):
+    messages = [{"role": "user", "content": question}]
+    checked = []
+    for _ in range(steps):
+        output = respond(
+            messages, instructions=GOAL, tools=[LOOKUP],
+            parallel_tool_calls=False, text=DECISION,
+        )
+        call = tool_call(output)
+        if call is None:
+            return finish(response_text(output), checked)
 
-  const input = [userMessage(content)];
-  const checked = [];
+        result = lookup_result(call, records)
+        messages.extend(output)
+        messages.append(result)
+        checked.append(json.loads(result["output"]))
 
-  for (let step = 0; step < maxSteps; step += 1) {
-    const output = await respond({
-      input,
-      instructions: agentInstructions,
-      ...toolOptions,
-      tool_choice: 'auto',
-      text: { format: decisionFormat },
-    });
-    const call = readToolCall(output);
-    if (!call) return finish(readText(output), checked);
-
-    const result = executeLookup(call, sources);
-    checked.push(JSON.parse(result.output));
-    input.push(...output, result);
-  }
-
-  return { status: 'needs_review', reason: 'step_limit', checked };
-}
+    return {"status": "needs_review", "reason": "step_limit", "checked": checked}
 ```
 
-The model returns a source ID or `null`. The application checks that the model actually retrieved a confirmed record before using its date in the reply. Without confirmed evidence, the result goes back for review.
+The model names a source or returns `null`. The application drafts the reply only when that source is among the confirmed records it retrieved.
 
-```js
-function finish(decision, checked) {
-  const { source_id: sourceId } = JSON.parse(decision);
-  const source = checked.find((record) => (
-    record.id === sourceId && record.status === 'confirmed'
-  ));
-  if (!source) {
-    const reason = sourceId ? 'unverified_source' : 'no_confirmed_date';
-    return { status: 'needs_review', reason, checked };
-  }
+```python
+def finish(decision, checked):
+    source_id = json.loads(decision)["source_id"]
+    for record in checked:
+        if record.get("id") == source_id and record.get("status") == "confirmed":
+            reply = f"The export feature ships on {record['ship_date']}. [{source_id}]"
+            return {"status": "draft", "reply": reply, "checked": checked}
 
-  return {
-    status: 'draft',
-    reply: `The export feature is scheduled to ship on ${source.ship_date}. [${source.id}]`,
-    checked,
-  };
-}
+    reason = "unverified_source" if source_id else "no_confirmed_date"
+    return {"status": "needs_review", "reason": reason, "checked": checked}
 ```
 
 ```bash
-node examples/what-is-an-agent/run.mjs agent --scenario current
-node examples/what-is-an-agent/run.mjs agent --scenario stale
-node examples/what-is-an-agent/run.mjs agent --scenario unresolved
-node examples/what-is-an-agent/run.mjs agent --scenario stale --steps 1
+python3 examples/what-is-an-agent/run.py agent --scenario current
+python3 examples/what-is-an-agent/run.py agent --scenario stale
+python3 examples/what-is-an-agent/run.py agent --scenario unresolved
+python3 examples/what-is-an-agent/run.py agent --scenario stale --steps 1
 ```
 
 | Fixture | Records checked, in order | Result |
@@ -160,7 +119,7 @@ node examples/what-is-an-agent/run.mjs agent --scenario stale --steps 1
 | Unresolved | Roadmap, release update | Handoff with `no_confirmed_date`. |
 | Stale with one step | Roadmap | Handoff with `step_limit`. |
 
-I use **self-reflection** to mean checking the result against the goal and adjusting the next action. In the stale case, that means deciding to look at another source within the same user turn. [ReAct](https://arxiv.org/abs/2210.03629)
+I use **self-reflection** to mean checking the result against the goal and adjusting the next action. In the stale case, the model decides to look at another source within the same user turn. [ReAct](https://arxiv.org/abs/2210.03629)
 
 ## Compare the primitive with open-source agents
 
