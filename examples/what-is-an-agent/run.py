@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-from urllib.request import Request, urlopen
 
 from walkthrough import LOOKUP, ask, chat_turn, one_lookup, run_agent
 
@@ -19,26 +18,29 @@ FIXTURES = {
 }
 
 
-def live_response(messages, **options):
-    key = os.getenv("OPENAI_API_KEY")
-    if not key:
+def live_responder():
+    if not os.getenv("OPENAI_API_KEY"):
         raise RuntimeError("Set OPENAI_API_KEY to run with --live.")
-    body = {
-        "model": os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
-        "input": messages,
-        "store": False,
-        **options,
-    }
-    request = Request(
-        "https://api.openai.com/v1/responses",
-        data=json.dumps(body).encode(),
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-    )
-    with urlopen(request, timeout=30) as response:
-        result = json.load(response)
-    if result["status"] != "completed":
-        raise RuntimeError(f"Model response ended with status {result['status']}.")
-    return result["output"]
+    try:
+        from openai import OpenAI, OpenAIError
+    except ModuleNotFoundError as error:
+        if error.name != "openai":
+            raise
+        raise RuntimeError("Install the OpenAI SDK with python3 -m pip install openai.") from error
+
+    client = OpenAI(timeout=30)
+    model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+
+    def respond(messages, **options):
+        try:
+            response = client.responses.create(model=model, input=messages, store=False, **options)
+        except OpenAIError as error:
+            raise RuntimeError(f"OpenAI request failed: {error}") from error
+        if response.status != "completed":
+            raise RuntimeError(f"Model response ended with status {response.status}.")
+        return [item.to_dict(mode="json", exclude_none=True) for item in response.output]
+
+    return respond
 
 
 def fixture_response(messages, tools=(), text=None, **_):
@@ -83,7 +85,7 @@ def main():
         parser.error("--steps must be a positive integer")
 
     records = FIXTURES[args.scenario]
-    respond = live_response if args.live else fixture_response
+    respond = live_responder() if args.live else fixture_response
     excerpt = QUESTION + EXCERPT + json.dumps(records["roadmap"])
     follow_up = "Is that still current?"
 

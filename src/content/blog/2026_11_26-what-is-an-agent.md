@@ -12,19 +12,37 @@ I want to start with a model call and build the smallest agent I can explain. I'
 
 ## 1. Ask a question
 
-Start with one model call. The runner puts the question and a fictional roadmap excerpt into a user message. `respond` sends the messages to the model. [GPT-3 paper](https://arxiv.org/abs/2005.14165)
+Start with one inference call to the Responses API through OpenAI's Python SDK. Give it a roadmap excerpt and ask the release-date question. [OpenAI Python SDK](https://github.com/openai/openai-python#usage)
+
+```python
+from openai import OpenAI
+
+client = OpenAI()
+response = client.responses.create(
+    model="gpt-4.1-mini",
+    input=(
+        "[roadmap] The export feature is scheduled to ship on December 8, 2026.\n"
+        "When does the export feature ship? Cite the source."
+    ),
+    store=False,
+)
+print(response.output_text)
+```
+
+Set `OPENAI_API_KEY` in your environment. Install the SDK and run the same question from the repo with `--live`. The model call is real and the roadmap data is fictional. [Runnable Python source](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
+
+```bash
+python3 -m pip install openai
+python3 examples/what-is-an-agent/run.py qa --scenario current --live
+```
+
+The runner wraps the SDK call in `respond` so the later steps can reuse the same model call and handle tool requests as well. `ask` reads the text for turns that only need a reply.
 
 ```python
 def ask(respond, messages):
     output = respond(messages, instructions=ANSWER)
     return response_text(output)
 ```
-
-```bash
-python3 examples/what-is-an-agent/run.py qa
-```
-
-The runner uses Python's standard library, a scripted model, and fictional release records. To use a live model with the same records, set `OPENAI_API_KEY` and add `--live`. [Runnable Python source](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
 
 ## 2. Keep the conversation
 
@@ -38,7 +56,7 @@ def chat_turn(respond, history, question):
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py chat
+python3 examples/what-is-an-agent/run.py chat --scenario current --live
 ```
 
 ## 3. Give it one lookup per turn
@@ -61,10 +79,10 @@ def one_lookup(respond, history, question, records):
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py tool --scenario stale
+python3 examples/what-is-an-agent/run.py tool --scenario stale --live
 ```
 
-The roadmap comes back stale, and the reply says the date is unconfirmed. Some APIs also offer tools that run on the provider's side, such as web search. [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
+The roadmap comes back stale. The reply has only that lookup to work from. Some APIs also offer tools that run on the provider's side, such as web search. [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 ## 4. Keep working toward a goal
 
@@ -104,6 +122,12 @@ def finish(decision, checked):
     reason = "unverified_source" if source_id else "no_confirmed_date"
     return {"status": "needs_review", "reason": reason, "checked": checked}
 ```
+
+```bash
+python3 examples/what-is-an-agent/run.py agent --scenario stale --live
+```
+
+Omit `--live` to see the scripted model's repeatable traces over the same records.
 
 ```bash
 python3 examples/what-is-an-agent/run.py agent --scenario current
