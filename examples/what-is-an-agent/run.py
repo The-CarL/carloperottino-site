@@ -29,7 +29,7 @@ def live_responder():
         raise RuntimeError("Install the OpenAI SDK with python3 -m pip install openai.") from error
 
     client = OpenAI(timeout=30)
-    model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    model = os.getenv("OPENAI_MODEL", "gpt-6.2-sol")
 
     def respond(messages, **options):
         try:
