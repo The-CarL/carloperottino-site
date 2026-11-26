@@ -8,31 +8,19 @@ draft: true
 
 Start with a question about free-threaded Python. By the end, the program can read the official release notes, draft a compatibility note with citations, and finish the job after a restart.
 
-The examples use GPT-6 Luna and the OpenAI Python SDK. Install the SDK and set `OPENAI_API_KEY` in your shell. Each command runs a stage from the same Python source. [Source code](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
+The examples use GPT-6 Luna and the OpenAI Python SDK. Install the SDK and set `OPENAI_API_KEY` in your shell. Open the example directory to run each stage of the same script. [Source code](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
 
 ```bash
-python3 -m pip install openai
+cd examples/what-is-an-agent
+pip install openai
 ```
-
-## Run the finished agent
-
-Give it the compatibility question and a path for the finished note.
-
-```bash
-python3 examples/what-is-an-agent/run.py agent \
-  --task "Write two sentences for my library's compatibility docs. How did free-threading change from Python 3.13 to 3.14, and is it the default in 3.14?" \
-  --output compatibility-note.md
-```
-
-The command prints each model-requested lookup, its result, and any feedback from the citation check. Once the agent has read and cited both notes, the program writes `compatibility-note.md`.
-
-The finished note should say that free-threading was experimental in Python 3.13 and became officially supported as an optional build in Python 3.14. [Python 3.13 notes](https://docs.python.org/3.13/whatsnew/3.13.html#free-threaded-cpython) · [Python 3.14 notes](https://docs.python.org/3.14/whatsnew/3.14.html#free-threaded-python-is-officially-supported)
 
 ## 1. Call the model
 
 Send a question and print the reply. This is the text-in, text-out interface developers had before chat APIs. [Original OpenAI API announcement](https://openai.com/index/openai-api/)
 
 ```python
+#!/usr/bin/env python3
 from openai import OpenAI
 
 client = OpenAI()
@@ -45,7 +33,7 @@ print(response.output_text)
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py inference
+./run.py inference
 ```
 
 ## 2. Keep the conversation
@@ -68,7 +56,7 @@ def chat(client):
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py chat
+./run.py chat
 ```
 
 Ask about Python 3.13, then ask “What about 3.14?” The runner prints the list sent on each call. A blank line exits.
@@ -96,7 +84,7 @@ def missing_sources(draft, notes):
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py workflow
+./run.py workflow
 ```
 
 ## 4. Let the model request a lookup
@@ -138,7 +126,7 @@ def one_lookup(client):
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py tool
+./run.py tool
 ```
 
 Run it beside the fixed workflow. The draft check counts a citation when the program has actually read the note and the draft includes its URL.
@@ -174,7 +162,7 @@ def run_agent(client, state, checkpoint=None):
 ```
 
 ```bash
-python3 examples/what-is-an-agent/run.py agent
+./run.py agent
 ```
 
 The same prompt now has room for both lookups within one user turn. Watch which source the model requests, what the check reports, and when the program stops. The run has a budget of six model calls.
@@ -203,9 +191,23 @@ def resume_run(client, path, pause=False, task=None):
 
 ```bash
 run_dir=$(mktemp -d)
-python3 examples/what-is-an-agent/run.py resume --state "$run_dir/run.json" --pause
-python3 examples/what-is-an-agent/run.py resume --state "$run_dir/run.json" \
+./run.py resume --state "$run_dir/run.json" --pause
+./run.py resume --state "$run_dir/run.json" \
   --output "$run_dir/compatibility-note.md"
 ```
 
-The first Python command saves progress after one step. The second resumes the saved task and writes the note after the check passes. With longer runs, compaction is the next question over this same state. Which earlier details need to go back into the model's context? [Compaction guide](https://developers.openai.com/api/docs/guides/compaction)
+The first invocation saves progress after one step. The second resumes the saved task and writes the note after the check passes. With longer runs, compaction is the next question over this same state. Which earlier details need to go back into the model's context? [Compaction guide](https://developers.openai.com/api/docs/guides/compaction)
+
+## Run the finished agent
+
+Give it the compatibility question and a path for the finished note.
+
+```bash
+./run.py agent \
+  --task "Write two sentences for my library's compatibility docs. How did free-threading change from Python 3.13 to 3.14, and is it the default in 3.14?" \
+  --output compatibility-note.md
+```
+
+The command prints each model-requested lookup, its result, and any feedback from the citation check. Once the agent has read and cited both notes, the program writes `compatibility-note.md`.
+
+The finished note should say that free-threading was experimental in Python 3.13 and became officially supported as an optional build in Python 3.14. [Python 3.13 notes](https://docs.python.org/3.13/whatsnew/3.13.html#free-threaded-cpython) · [Python 3.14 notes](https://docs.python.org/3.14/whatsnew/3.14.html#free-threaded-python-is-officially-supported)
