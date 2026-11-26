@@ -12,14 +12,14 @@ I want to start with a model call and build the smallest agent I can explain. I'
 
 ## 1. Ask a question
 
-Start with one inference call to GPT-6.2 Sol through OpenAI's Python SDK. Give it a roadmap excerpt and ask the release-date question. [OpenAI Python SDK](https://github.com/openai/openai-python#usage) · [GPT-6.2 Sol](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+Start with one inference call to GPT-6 Luna through OpenAI's Python SDK. Give it a roadmap excerpt and ask the release-date question. [OpenAI Python SDK](https://github.com/openai/openai-python#usage) · [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
 
 ```python
 from openai import OpenAI
 
 client = OpenAI()
 response = client.responses.create(
-    model="gpt-6.2-sol",
+    model="gpt-6-luna",
     input=(
         "[roadmap] The export feature is scheduled to ship on December 8, 2026.\n"
         "When does the export feature ship? Cite the source."
