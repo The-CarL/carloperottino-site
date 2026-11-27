@@ -6,7 +6,7 @@ tags: ["ai", "agents"]
 draft: true
 ---
 
-Start with a terminal chatbot. Ask it a question, follow up, and keep talking. Then give it one tool and see what changes inside a turn.
+A single model call gives me a sentence. To keep a conversation going or let the model use a tool, I have to build something around that call. In this terminal chatbot, Python starts by holding the transcript. Then it takes on tool execution, decides when a turn has to stop, and saves the conversation for next time.
 
 The script uses GPT-6 Luna and OpenAI's Python SDK. Set `OPENAI_API_KEY` in your shell and use the checked-in `run.py` for the CLI examples. [Source code](https://github.com/The-CarL/carloperottino-site/blob/post/what-is-an-agent/examples/what-is-an-agent/run.py)
 
@@ -42,6 +42,8 @@ print(response.output_text)
 A DNS resolver looks up the IP address for a domain name.
 ```
 
+`responses.create()` returns a response object. `output_text` is an SDK shortcut that gathers the text from its output message items. Later in the script I read `response.output` itself, because a response can also contain a request to call a tool. I use `store=False` and supply the input for every request explicitly. [Python SDK implementation](https://github.com/openai/openai-python/blob/main/src/openai/types/responses/response.py) · [Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+
 ## 2. Build the whole chatbot
 
 Keep a message list and put the call inside a loop that waits for input. Each request includes the conversation so far. The 2023 Chat Completions API introduced a message format with roles. [GPT-3.5 Turbo API launch](https://openai.com/index/introducing-chatgpt-and-whisper-apis/)
@@ -76,7 +78,19 @@ Assistant: It's like looking up a person's name in your contacts to find their p
 You:
 ```
 
-The second request contains the first question, its answer, and the follow-up. That gives the model the reference for “an everyday analogy.”
+In the small version above, the second call gets this `input`. Python has appended the previous answer in the assistant role and the new question in the user role.
+
+```json
+[
+  {"role": "user", "content": "What does a DNS resolver do?"},
+  {"role": "assistant", "content": "A DNS resolver looks up the IP address for a domain name."},
+  {"role": "user", "content": "Give me an everyday analogy."}
+]
+```
+
+The earlier exchange gives “an everyday analogy” its subject. The same list can carry application instructions in a `developer` message, such as asking for one concise paragraph on every turn. The roles tell the API where each instruction or piece of conversation came from. [Message roles](https://developers.openai.com/api/docs/guides/text#message-roles-and-instruction-following)
+
+Every new request sends a longer history. Earlier turns take up context again on later requests. The next version of this chatbot needs a decision about which parts of the transcript to carry forward once it grows. [Conversation state](https://developers.openai.com/api/docs/guides/conversation-state)
 
 ## 3. Let the chatbot use a tool
 
@@ -131,7 +145,28 @@ Tool: calculate({"operation": "multiply", "left": 137, "right": 29}) -> {"value"
 137 × 29 = 3,973.
 ```
 
-The script prints the tool request and its result. With `once`, it gives the model one chance to call the tool, then asks for the text reply if it made a call.
+The first request includes the calculator schema in `tools`. The model can reply with a `function_call`, which names the function and carries the arguments as a JSON string. Python decodes the arguments and chooses an operation from `OPERATIONS`. The schema can accept a zero denominator, so the Python function still has to catch division by zero.
+
+These two items show the tool exchange in the next request. The model produced the first one. Python produced the second. The `id` identifies an output item, and the `call_id` pairs the request with its result. [Responses function calling](https://developers.openai.com/api/docs/guides/function-calling)
+
+```json
+[
+  {
+    "type": "function_call",
+    "id": "fc_1",
+    "name": "calculate",
+    "call_id": "call_1",
+    "arguments": "{\"operation\":\"multiply\",\"left\":137,\"right\":29}"
+  },
+  {
+    "type": "function_call_output",
+    "call_id": "call_1",
+    "output": "{\"value\":3973}"
+  }
+]
+```
+
+With `once`, Python asks for a text reply after that result. The calculator is a custom tool, executed in this process. For a built-in tool such as web search, the Responses API can run the search itself and return the search item and citations. [Responses API launch](https://openai.com/index/new-tools-for-building-agents/) · [Web search](https://developers.openai.com/api/docs/guides/tools-web-search)
 
 ## 4. Let the model take another action
 
@@ -175,7 +210,26 @@ Tool: calculate({"operation": "subtract", "left": 3973, "right": 42}) -> {"value
 The result is 3,931.
 ```
 
-Both calculations can happen inside one turn. The script allows up to four tool calls for that turn. It then asks for a reply with the results it has.
+That run is one user turn, three model requests, and two calculator calls. The second calculation takes `3973` as input because Python put that first result back into the conversation. Run the same prompt in `once` mode and the trace will contain at most one calculator call. In `loop` mode the model can request another calculation after seeing the first result.
+
+There are two ways out of `reply`. On a response with no tool request, the program takes its `output_text`. If the model takes all four tool calls, Python makes one final request with the tools omitted. A single model response can request at most one tool here because the request sets `parallel_tool_calls=False`. [Tool choice and parallel calls](https://developers.openai.com/api/docs/guides/function-calling#tool-choice)
+
+The part I want to observe is what happens when the result changes the next action. Here the first tool call fails. The model gets the error as the tool result and chooses a new divisor.
+
+```bash
+./run.py --tools loop \
+  "Call the calculator to divide 84 by zero. If it returns an error, choose a nonzero divisor and try again."
+```
+
+```text
+Tool: calculate({"operation": "divide", "left": 84, "right": 0}) -> {"error": "Use a supported operation and finite numbers. Division by zero is undefined."}
+Tool: calculate({"operation": "divide", "left": 84, "right": 2}) -> {"value": 42.0}
+Division by zero is undefined. Using 2 instead, 84 ÷ 2 = 42.
+```
+
+That's what I mean by self-reflection in this example. The result of an action goes back into the next decision. A fixed workflow can handle the same error with a recovery step picked by its application code. I call this version an agent because I can give it a goal and delegate that choice to the model. Python supplies the available action and the budget. [ReAct](https://arxiv.org/abs/2210.03629)
+
+The code around the model is the harness. For a tool that edits a file, I would use it to define a stronger finish condition, such as checking that a patch applies and that the relevant test passes. A final message and a completed task are two separate events the program can observe.
 
 ## 5. Reopen a conversation
 
@@ -207,5 +261,11 @@ def save_history(path, messages):
 OK
 Your dog's name is Juniper.
 ```
+
+`chat.json` contains the model and the full API items in order. That includes assistant replies, tool requests with their matching results, and encrypted reasoning returned for stateless continuation. Python reuses those items in the next request when I open the file again. [Stateless reasoning replay](https://developers.openai.com/api/docs/guides/reasoning#preserve-reasoning-without-stored-responses)
+
+The file is saved at the end of a completed turn. If the process stops mid-turn, the next invocation starts from the last saved exchange. A run that changes something outside the chatbot needs to record completed actions as well, so a restart has enough information to avoid repeating them.
+
+Saving a conversation also gives me a place to keep the complete record while deciding what fits in the next request. A longer chat will eventually need a smaller working context. The Responses API has a compaction operation for that step. [Compaction](https://developers.openai.com/api/docs/guides/compaction)
 
 Run `./run.py --history chat.json --tools loop` for the full interactive chatbot with tools and saved history.
