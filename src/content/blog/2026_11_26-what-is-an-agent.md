@@ -1,213 +1,184 @@
 ---
 title: "What is an agent?"
-description: "Build a Python agent one step at a time, from a single model call and chat history to tool use, a checked draft, and a resumable run."
+description: "Build a terminal chatbot in Python, then add a calculator, a loop for multi-step tool use, and a conversation you can save and reopen."
 date: 2026-11-26
 tags: ["ai", "agents"]
 draft: true
 ---
 
-Start with a question about free-threaded Python. By the end, the program can read the official release notes, draft a compatibility note with citations, and finish the job after a restart.
+Start with a terminal chatbot. Ask it a question, follow up, and keep talking. Then give it one tool and see what changes inside a turn.
 
-The examples use GPT-6 Luna and the OpenAI Python SDK. Install the SDK and set `OPENAI_API_KEY` in your shell. Open the example directory to run each stage of the same script. [Source code](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
+The script uses GPT-6 Luna and OpenAI's Python SDK. Set `OPENAI_API_KEY` in your shell and use the checked-in `run.py` for the CLI examples. [Source code](https://github.com/The-CarL/carloperottino-site/blob/post/what-is-an-agent/examples/what-is-an-agent/run.py)
 
 ```bash
 cd examples/what-is-an-agent
 pip install openai
 ```
 
-## 1. Call the model
+## 1. Get one reply
 
-Send a question and print the reply. This is the text-in, text-out interface developers had before chat APIs. [Original OpenAI API announcement](https://openai.com/index/openai-api/)
+Give the model the text from the command line and print its answer. This is the text-in, text-out interface developers already had before chat APIs. [Original OpenAI API announcement](https://openai.com/index/openai-api/)
+
+```python
+#!/usr/bin/env python3
+import sys
+
+from openai import OpenAI
+
+client = OpenAI()
+response = client.responses.create(
+    model="gpt-6-luna", input=sys.argv[1], store=False
+)
+print(response.output_text)
+```
+
+```bash
+./run.py "What does a DNS resolver do?"
+```
+
+## 2. Build the whole chatbot
+
+Keep a message list and put the call inside a loop that waits for input. Each request includes the conversation so far. The 2023 Chat Completions API introduced a message format with roles. [GPT-3.5 Turbo API launch](https://openai.com/index/introducing-chatgpt-and-whisper-apis/)
 
 ```python
 #!/usr/bin/env python3
 from openai import OpenAI
 
 client = OpenAI()
-response = client.responses.create(
-    model="gpt-6-luna",
-    input="Was free-threaded Python experimental in 3.13?",
-    store=False,
-)
-print(response.output_text)
+messages = []
+
+while question := input("You: ").strip():
+    messages.append({"role": "user", "content": question})
+    response = client.responses.create(
+        model="gpt-6-luna", input=messages, store=False
+    )
+    print("Assistant:", response.output_text)
+    messages.append({"role": "assistant", "content": response.output_text})
 ```
+
+Start the chat with `./run.py`. Type any question, then a follow-up. A blank line exits. This command feeds in two turns so you can try the whole exchange at once.
 
 ```bash
-./run.py inference
+./run.py <<'EOF'
+What does a DNS resolver do?
+Give me an everyday analogy.
+EOF
 ```
 
-## 2. Keep the conversation
+The second request contains the first question, its answer, and the follow-up. That gives the model the reference for “an everyday analogy.”
 
-Put the call behind `input()` and add a list of messages. The March 2023 Chat Completions API gave developers a message format with roles. The program sends its history with each request through `respond`, a wrapper around the same SDK call. [GPT-3.5 Turbo API launch](https://openai.com/index/introducing-chatgpt-and-whisper-apis/)
+## 3. Let the chatbot use a tool
+
+Expose a calculator as a function with a name and argument schema. The model can request a calculation. Python runs it and sends back a result with the same `call_id`. In June 2023, API function calling gave developers a structured way to do that exchange. [Function calling launch](https://openai.com/index/function-calling-and-other-api-updates/)
 
 ```python
-def respond(client, messages, **options):
-    return client.responses.create(model=MODEL, input=messages, store=False, **options)
-
-
-def chat(client):
-    messages = []
-    while question := input("You: ").strip():
-        messages.append({"role": "user", "content": question})
-        print("Input:", json.dumps(messages))
-        answer = respond(client, messages).output_text
-        print("Assistant:", answer)
-        messages.append({"role": "assistant", "content": answer})
-```
-
-```bash
-./run.py chat
-```
-
-Ask about Python 3.13, then ask “What about 3.14?” The runner prints the list sent on each call. A blank line exits.
-
-## 3. Build a fixed workflow
-
-The task is now a two-sentence compatibility note. It should explain what changed from 3.13 to 3.14, whether the free-threaded build is optional, and cite both release notes. Python reads the two excerpts in a fixed sequence, puts them in the prompt, and checks for their URLs in the draft. [Python 3.13 notes](https://docs.python.org/3.13/whatsnew/3.13.html#free-threaded-cpython) · [Python 3.14 notes](https://docs.python.org/3.14/whatsnew/3.14.html#free-threaded-python-is-officially-supported)
-
-```python
-def read_release_notes(version):
-    url, excerpt = RELEASE_NOTES[version]
-    return {"version": version, "url": url, "excerpt": excerpt}
-
-
-def workflow(client):
-    notes = [read_release_notes(version) for version in RELEASE_NOTES]
-    prompt = GOAL + "\n\n" + json.dumps(notes, indent=2)
-    draft = respond(client, prompt).output_text
-    return draft, missing_sources(draft, notes)
-
-
-def missing_sources(draft, notes):
-    cited = {note["version"] for note in notes if "url" in note and note["url"] in draft}
-    return [version for version in RELEASE_NOTES if version not in cited]
-```
-
-```bash
-./run.py workflow
-```
-
-## 4. Let the model request a lookup
-
-Turn the local reader into a tool with one argument. In June 2023, OpenAI added an API for describing functions with a schema and getting structured arguments back. Python still runs the function. [Function calling launch](https://openai.com/index/function-calling-and-other-api-updates/)
-
-```python
-READ_NOTES = {
+CALCULATOR = {
     "type": "function",
-    "name": "read_release_notes",
-    "description": "Read the free-threading excerpt from one Python release.",
+    "name": "calculate",
+    "description": "Calculate one arithmetic operation on two numbers.",
     "strict": True,
     "parameters": {
         "type": "object",
-        "properties": {"version": {"type": "string", "enum": list(RELEASE_NOTES)}},
-        "required": ["version"],
+        "properties": {
+            "operation": {"type": "string", "enum": list(OPERATIONS)},
+            "left": {"type": "number"},
+            "right": {"type": "number"},
+        },
+        "required": ["operation", "left", "right"],
         "additionalProperties": False,
     },
 }
+
+
+def calculate(call):
+    try:
+        args = json.loads(call.arguments)
+        left, right = args["left"], args["right"]
+        if call.name != CALCULATOR["name"] or not all(type(n) in (int, float) for n in (left, right)):
+            raise ValueError
+        value = OPERATIONS[args["operation"]](left, right)
+        if not math.isfinite(value):
+            raise ValueError
+        result = {"value": value}
+    except (KeyError, TypeError, ValueError, ArithmeticError):
+        result = {"error": "Use a supported operation and finite numbers. Division by zero is undefined."}
+
+    print(f"Tool: {call.name}({call.arguments}) -> {json.dumps(result)}")
+    return {
+        "type": "function_call_output",
+        "call_id": call.call_id,
+        "output": json.dumps(result),
+    }
 ```
 
-The runner prints the request and the result. The `call_id` in the result tells the Responses API which request it answers. This version makes one lookup and then asks for a draft.
+```bash
+./run.py --tools once "Use the calculator to multiply 137 by 29."
+```
+
+The script prints the tool request and its result. With `once`, it gives the model one chance to call the tool, then asks for the text reply if it made a call.
+
+## 4. Let the model take another action
+
+Keep the outer chat loop. Inside each turn, give the model a few chances to call a tool. `respond` adds the full response items to the message list, and `reply` adds the matching result. The next call can use that result to choose another action. Early experiments like AutoGPT were already exploring action loops in 2023. [AutoGPT Classic](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/README.md)
 
 ```python
-def one_lookup(client):
-    messages = [{"role": "user", "content": GOAL}]
-    response = respond(
-        client, messages, tools=[READ_NOTES], parallel_tool_calls=False,
-        tool_choice={"type": "function", "name": READ_NOTES["name"]},
-    )
-    call = tool_call(response)
-    if call is None:
-        raise RuntimeError("Expected a release-notes lookup.")
+def respond(client, messages, **options):
+    response = client.responses.create(model=MODEL, input=messages, store=False, **options)
+    if response.status != "completed":
+        raise RuntimeError(f"The model call ended with status {response.status}.")
+    messages.extend(item.to_dict(mode="json", exclude_none=True) for item in response.output)
+    return response
 
-    messages.extend(output_items(response))
-    messages.append(run_lookup(call))
-    draft = respond(client, messages).output_text
-    return draft, missing_sources(draft, observations(messages))
+
+def reply(client, messages, tool_limit):
+    for _ in range(tool_limit):
+        response = respond(
+            client,
+            messages,
+            tools=[CALCULATOR],
+            parallel_tool_calls=False,
+        )
+        calls = [item for item in response.output if item.type == "function_call"]
+        if not calls:
+            return response.output_text
+        if len(calls) > 1:
+            raise RuntimeError("Expected at most one calculator call.")
+        messages.append(calculate(calls[0]))
+
+    return respond(client, messages).output_text
 ```
 
 ```bash
-./run.py tool
+./run.py --tools loop \
+  "Use one calculator call per operation. Multiply 137 by 29, then subtract 42."
 ```
 
-Run it beside the fixed workflow. The draft check counts a citation when the program has actually read the note and the draft includes its URL.
+Both calculations can happen inside one turn. The script allows up to four tool calls for that turn. It then asks for a reply with the results it has.
 
-## 5. Keep working toward the goal
+## 5. Reopen a conversation
 
-Leave the lookup available after each result. The model can ask for another source or submit a draft. When the draft is missing evidence or a citation, feed the check back into the same run. Early projects like AutoGPT explored this kind of loop in 2023. [AutoGPT Classic](https://github.com/Significant-Gravitas/AutoGPT/blob/master/classic/README.md)
+Save the message list after each completed turn. Starting the script with the same file gives the next turn its previous context. Hosted state was also emerging in 2023 with persistent threads in the Assistants API. [Assistants API launch](https://openai.com/index/new-models-and-developer-products-announced-at-devday/)
 
 ```python
-def run_agent(client, state, checkpoint=None):
-    messages = state["messages"]
-    while state["steps_left"] and state["draft"] is None:
-        response = respond(client, messages, tools=[READ_NOTES], parallel_tool_calls=False)
-        state["steps_left"] -= 1
-        messages.extend(output_items(response))
+def load_history(path):
+    if path is None or not path.exists():
+        return []
+    history = json.loads(path.read_text(encoding="utf-8"))
+    if history["model"] != MODEL:
+        raise ValueError("Open the conversation with the model recorded in its history file.")
+    return history["messages"]
 
-        call = tool_call(response)
-        if call is not None:
-            messages.append(run_lookup(call))
-        else:
-            draft = response.output_text
-            missing = missing_sources(draft, observations(messages))
-            if missing:
-                feedback = f"Read and cite the missing release notes: {', '.join(missing)}."
-                print("Check:", feedback)
-                messages.append({"role": "developer", "content": feedback})
-            else:
-                state["draft"] = draft
 
-        if checkpoint is not None and checkpoint(state):
-            break
-    return state
+def save_history(path, messages):
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    contents = json.dumps({"model": MODEL, "messages": messages}, indent=2)
+    temporary.write_text(contents, encoding="utf-8")
+    temporary.replace(path)
 ```
 
 ```bash
-./run.py agent
+./run.py --history chat.json "What does a DNS resolver do?"
+./run.py --history chat.json "Give me an everyday analogy."
 ```
 
-The same prompt now has room for both lookups within one user turn. Watch which source the model requests, what the check reports, and when the program stops. The run has a budget of six model calls.
-
-## 6. Stop and resume
-
-Save the run after each step. The file holds the accumulated messages and tool results, the remaining budget, and the draft if it passed the check. Starting the program again loads those values. Hosted state was also emerging in 2023, when the Assistants API introduced persistent threads. [Assistants API launch](https://openai.com/index/new-models-and-developer-products-announced-at-devday/)
-
-```python
-def resume_run(client, path, pause=False, task=None):
-    initial = new_run(task)
-    state = json.loads(path.read_text(encoding="utf-8")) if path.exists() else initial
-    if state["model"] != MODEL:
-        raise ValueError("Resume the run with the model recorded in the checkpoint.")
-    if task is not None and state["messages"][0] != initial["messages"][0]:
-        raise ValueError("This checkpoint already has a different task.")
-
-    def checkpoint(current):
-        temporary = path.with_suffix(path.suffix + ".tmp")
-        temporary.write_text(json.dumps(current, indent=2), encoding="utf-8")
-        temporary.replace(path)
-        return pause
-
-    return run_agent(client, state, checkpoint)
-```
-
-```bash
-run_dir=$(mktemp -d)
-./run.py resume --state "$run_dir/run.json" --pause
-./run.py resume --state "$run_dir/run.json" \
-  --output "$run_dir/compatibility-note.md"
-```
-
-The first invocation saves progress after one step. The second resumes the saved task and writes the note after the check passes. With longer runs, compaction is the next question over this same state. Which earlier details need to go back into the model's context? [Compaction guide](https://developers.openai.com/api/docs/guides/compaction)
-
-## Run the finished agent
-
-Give it the compatibility question and a path for the finished note.
-
-```bash
-./run.py agent \
-  --task "Write two sentences for my library's compatibility docs. How did free-threading change from Python 3.13 to 3.14, and is it the default in 3.14?" \
-  --output compatibility-note.md
-```
-
-The command prints each model-requested lookup, its result, and any feedback from the citation check. Once the agent has read and cited both notes, the program writes `compatibility-note.md`.
-
-The finished note should say that free-threading was experimental in Python 3.13 and became officially supported as an optional build in Python 3.14. [Python 3.13 notes](https://docs.python.org/3.13/whatsnew/3.13.html#free-threaded-cpython) · [Python 3.14 notes](https://docs.python.org/3.14/whatsnew/3.14.html#free-threaded-python-is-officially-supported)
+Run `./run.py --history chat.json --tools loop` for the full interactive chatbot with tools and saved history.
