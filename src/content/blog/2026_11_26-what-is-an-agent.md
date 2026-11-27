@@ -7,11 +7,15 @@ tags: ["ai", "agents"]
 draft: true
 ---
 
-I'm late to the “what is an agent?” discussion. I still hear customers and users call everything from a single model call to an afternoon of autonomous work an agent. The place I'd draw the line is easiest to see in a terminal. I'd give it a question I could imagine getting from sales.
+I'm late to the “what is an agent?” discussion. I still hear customers and users use the same word for very different systems.
+
+> *Author note · A customer conversation where the word “agent” caused confusion.*
+
+A sales engineer at a fictional chat company has a claim to check before a customer meeting.
 
 > Can we say we offer twice as much searchable message history as Slack?
 
-Imagine I'm a sales engineer at a fictional chat company. I need a sentence I can use with a customer and enough evidence to stand behind it. Our sample plan sheet says **180 days**. Slack's free plan gives customers access to **90 days** of history. I'd be tempted to put “twice as much” on the slide. The rest of the example is about the lookup that catches my mistake. [Slack's free-plan limits](https://slack.com/help/articles/27204752526611-Feature-limitations-on-the-free-version-of-Slack)
+The company's plan sheet says **180 days**. Slack gives free users access to **90 days** of history. To check the claim, the chatbot has to find out what each number measures. [Slack's free-plan limits](https://slack.com/help/articles/27204752526611-Feature-limitations-on-the-free-version-of-Slack)
 
 ## Start with one model call
 
@@ -29,7 +33,7 @@ response = client.responses.create(
 print(response.output_text)
 ```
 
-That first file takes the question as its only argument. In the finished script, `--tools off` takes me back to this stage. I'm running the examples from a Python virtual environment in a macOS or Linux shell. Set `OPENAI_API_KEY` in your shell. The public search step also reads `TAVILY_API_KEY`. The internal product docs are two small Markdown files included with the example. The terminal sessions below are illustrative. Wording, search order, and live web results can vary. [Example files](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
+The first file takes the question as its only argument. In the finished script, `--tools off` runs this stage. Use a Python virtual environment in a macOS or Linux shell and set `OPENAI_API_KEY`. Public search also reads `TAVILY_API_KEY`. Both internal documents come with the script. The terminal sessions are illustrative. Wording, search order, and web results can vary. [Example files](https://github.com/The-CarL/carloperottino-site/tree/post/what-is-an-agent/examples/what-is-an-agent)
 
 ```bash
 cd examples/what-is-an-agent
@@ -41,7 +45,7 @@ pip install openai tavily-python
 Which plans are you comparing?
 ```
 
-That answer is a reasonable start. Try answering “the free plans” in a fresh invocation. The only thing the new request contains is those three words.
+Try answering “the free plans” in a fresh invocation. Those three words are the entire input to the new request.
 
 ## Give the chatbot a second turn
 
@@ -66,7 +70,7 @@ You: The free plans. Give me a sentence I can use with a customer.
 Assistant: How far back can customers search on your free plan?
 ```
 
-Python sends my original claim, the assistant's question, and my clarification together in the second request. The chatbot knows what “the free plans” refers to. I'm still the person opening the plan sheet and looking up the competitor.
+On the second request, Python sends the original claim, the assistant's question, and the clarification together. “The free plans” now has a referent. The person at the keyboard still has to supply the evidence.
 
 ## Give it an internal search tool
 
@@ -189,15 +193,15 @@ Assistant: Customers on either free plan can search the past 90 days of messages
            https://slack.com/help/articles/27204752526611-Feature-limitations-on-the-free-version-of-Slack
 ```
 
-In that second user turn there are three lookups and four calls to the model. Look at the input to the third lookup. The plan sheet answered a question about **storage**. Slack answered a question about **access**. The model can choose to search our docs again for the missing comparison. If the first passage already supplies a searchable window, it can finish earlier. If neither source gives one, the honest answer is that the claim is unverified. [Slack's policy](https://slack.com/help/articles/27204752526611-Feature-limitations-on-the-free-version-of-Slack)
+The second user turn takes three lookups and four model calls. The first lookup found a retention period. The third asks how far back a user can **search**. Python sets the tool budget. The model chooses that follow-up after seeing what the first two lookups returned.
 
-That's the part I'd call an agent. I give it a goal, it takes an action, and **what comes back can change what it does next**. This is what I mean by self-reflection here. I can see the revised query in the trace. Python decides which tools exist and how many lookups the turn can spend. The model decides whether another lookup is worth one of them.
+> *Author note · Where do you draw the line between a chatbot and an agent in this trace? What does self-reflection mean to you here?*
 
 ReAct had already demonstrated action-and-observation loops in 2022, before the chat and function-calling APIs in this walk. Structured function calls made these loops easier to wire up in 2023. In 2025 the Responses API also offered hosted tools such as web search, where the provider executes the lookup. With a Python callback I can see the handoff and put a checkpoint exactly where the tool returns. [ReAct](https://arxiv.org/abs/2210.03629) · [Responses API launch](https://openai.com/index/new-tools-for-building-agents/)
 
 ## Stop the process halfway through the claim
 
-Start that same chat with `./run.py --history claim.json`. Suppose I close it after the Slack result appears, while I'm still waiting for the model to decide whether the claim holds. At this point sales has asked one question, the application has found two pieces of evidence, and nobody has produced a customer-ready answer.
+Start the same chat with `./run.py --history claim.json`. After the Slack lookup, the process has two pieces of evidence and an unfinished turn.
 
 The script writes the transcript when a user turn begins, after each call and its result have been paired, and when the answer completes. A small `pending` field records the active tool mode. This write finishes before the CLI prints a search trace.
 
@@ -222,11 +226,11 @@ Assistant: Both free plans offer 90 days of searchable history.
 You:
 ```
 
-Press Enter at the empty `You:` prompt to close the session. Even an ordinary chatbot benefits from opening an old conversation. Persistent threads were part of the Assistants API in late 2023. With the inner loop I can also recover *inside* a turn. The checkpoint needs the user request, the model's tool calls, the paired observations, and the remaining budget. This example's searches are read-only. A crash during an unsaved lookup can repeat the lookup and incur its cost again. [Assistants API announcement](https://openai.com/index/new-models-and-developer-products-announced-at-devday/)
+Press Enter at the empty `You:` prompt to close the session. Persistent threads were part of the Assistants API in late 2023. Here the checkpoint also supports restarting *inside* a turn. It records the calls and observations so the program can work out which lookups have already used the budget. A search interrupted before its checkpoint can run again. [Assistants API announcement](https://openai.com/index/new-models-and-developer-products-announced-at-devday/)
 
 ## Keep the evidence when the conversation grows
 
-A session file and a context window serve different jobs. I want a full record of what each search returned. I also want to avoid paying to send the same passage to the model for the third time. The `--compact` switch changes the input to the next inference. The original transcript stays on disk.
+The session file keeps the complete search record. The `--compact` switch changes which parts go into the next model request.
 
 ```python
 start = max(i for i, item in enumerate(messages) if item.get("role") == "user")
@@ -255,10 +259,14 @@ Our plan sheet says the free plan retains messages for 180 days (docs/plans.md).
 The customer-facing search window is 90 days (docs/search.md).
 ```
 
-On that last request Python can leave out the repeated lookup. The first result still says exactly what the 180 days describe and where the number came from. A session full of unique passages can still fill the window. A more aggressive summary has to preserve the qualifiers, the source for each number, and any question that remains open. The API also exposes a compaction operation for longer conversations. [Responses compaction](https://developers.openai.com/api/docs/guides/compaction)
+On the last request Python can drop the duplicate lookup. The original result still ties “180 days” to retention and to `docs/plans.md`. Unique passages can eventually fill the window. The Responses API also offers a compaction operation for longer conversations. [Responses compaction](https://developers.openai.com/api/docs/guides/compaction)
+
+> *Author note · What would you want an agent to remember when you return to a session?*
 
 ## Where to look in open-source agents
 
-I'd start the comparison by putting a breakpoint just after the Slack result. In Hugging Face's `smolagents`, `MultiStepAgent` records the action in memory and runs another step until the agent produces a final answer or reaches its step limit. I'd inspect the next model input to see what survived from the plan sheet. [MultiStepAgent loop](https://github.com/huggingface/smolagents/blob/474bb3314bb6b6e18d8a743f5f6582c06dd3b6e2/src/smolagents/agents.py#L542-L607)
+Hugging Face's `smolagents` records each action in memory. `MultiStepAgent` takes another step until it gets a final answer or reaches its step limit. [MultiStepAgent loop](https://github.com/huggingface/smolagents/blob/474bb3314bb6b6e18d8a743f5f6582c06dd3b6e2/src/smolagents/agents.py#L542-L607)
 
-In LangGraph, a checkpointer saves a thread's state at graph step boundaries. I'd stop after the search node's checkpoint is written, reopen the same thread, and see whether the next node has the Slack result and the unresolved internal search limit. If I close the laptop when the evidence says “180 days retained,” what keeps “180 days searchable” from showing up on the slide? [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
+LangGraph saves thread state at graph step boundaries when a checkpointer is configured. The checkpoint after a search node is a place to inspect which observations reach the next decision. [LangGraph persistence](https://docs.langchain.com/oss/python/langgraph/persistence)
+
+> *Author note · Your comparison with the open-source designs and what you'd choose for your own agent.*
