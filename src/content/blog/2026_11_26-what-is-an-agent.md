@@ -10,6 +10,8 @@ Start with a terminal chatbot. Ask it a question, follow up, and keep talking. T
 
 The script uses GPT-6 Luna and OpenAI's Python SDK. Set `OPENAI_API_KEY` in your shell and use the checked-in `run.py` for the CLI examples. [Source code](https://github.com/The-CarL/carloperottino-site/blob/post/what-is-an-agent/examples/what-is-an-agent/run.py)
 
+The terminal transcripts show example model replies and tool traces.
+
 ```bash
 cd examples/what-is-an-agent
 pip install openai
@@ -36,6 +38,10 @@ print(response.output_text)
 ./run.py "What does a DNS resolver do?"
 ```
 
+```text
+A DNS resolver looks up the IP address for a domain name.
+```
+
 ## 2. Build the whole chatbot
 
 Keep a message list and put the call inside a loop that waits for input. Each request includes the conversation so far. The 2023 Chat Completions API introduced a message format with roles. [GPT-3.5 Turbo API launch](https://openai.com/index/introducing-chatgpt-and-whisper-apis/)
@@ -56,13 +62,18 @@ while question := input("You: ").strip():
     messages.append({"role": "assistant", "content": response.output_text})
 ```
 
-Start the chat with `./run.py`. Type any question, then a follow-up. A blank line exits. This command feeds in two turns so you can try the whole exchange at once.
+Start the chat, then type a question and a follow-up. A blank line exits.
 
 ```bash
-./run.py <<'EOF'
-What does a DNS resolver do?
-Give me an everyday analogy.
-EOF
+./run.py
+```
+
+```text
+You: What does a DNS resolver do?
+Assistant: A DNS resolver looks up the IP address for a domain name.
+You: Give me an everyday analogy.
+Assistant: It's like looking up a person's name in your contacts to find their phone number.
+You:
 ```
 
 The second request contains the first question, its answer, and the follow-up. That gives the model the reference for “an everyday analogy.”
@@ -115,6 +126,11 @@ def calculate(call):
 ./run.py --tools once "Use the calculator to multiply 137 by 29."
 ```
 
+```text
+Tool: calculate({"operation": "multiply", "left": 137, "right": 29}) -> {"value": 3973}
+137 × 29 = 3,973.
+```
+
 The script prints the tool request and its result. With `once`, it gives the model one chance to call the tool, then asks for the text reply if it made a call.
 
 ## 4. Let the model take another action
@@ -153,6 +169,12 @@ def reply(client, messages, tool_limit):
   "Use one calculator call per operation. Multiply 137 by 29, then subtract 42."
 ```
 
+```text
+Tool: calculate({"operation": "multiply", "left": 137, "right": 29}) -> {"value": 3973}
+Tool: calculate({"operation": "subtract", "left": 3973, "right": 42}) -> {"value": 3931}
+The result is 3,931.
+```
+
 Both calculations can happen inside one turn. The script allows up to four tool calls for that turn. It then asks for a reply with the results it has.
 
 ## 5. Reopen a conversation
@@ -177,8 +199,13 @@ def save_history(path, messages):
 ```
 
 ```bash
-./run.py --history chat.json "What does a DNS resolver do?"
-./run.py --history chat.json "Give me an everyday analogy."
+./run.py --history chat.json "My dog's name is Juniper. Reply with OK."
+./run.py --history chat.json "What's my dog's name?"
+```
+
+```text
+OK
+Your dog's name is Juniper.
 ```
 
 Run `./run.py --history chat.json --tools loop` for the full interactive chatbot with tools and saved history.
